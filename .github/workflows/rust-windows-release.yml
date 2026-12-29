@@ -132,7 +132,7 @@ jobs:
       # at the build it carries. A pre-release is never "latest", so releases/latest keeps
       # pointing at the newest tagged release.
       - name: Publish main build
-        if: ${{ github.ref == 'refs/heads/main' }}
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ASSET: ${{ steps.collect.outputs.asset }}
