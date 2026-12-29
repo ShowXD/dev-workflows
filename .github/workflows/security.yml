@@ -37,3 +37,7 @@ jobs:
 
       - name: Gitleaks
         uses: gitleaks/gitleaks-action@v2
+        env:
+          # Required for pull requests. In a private repository the caller also has to grant
+          # "pull-requests: read".
+          GITHUB_TOKEN: ${{ github.token }}

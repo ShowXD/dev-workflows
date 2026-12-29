@@ -1,0 +1,47 @@
+name: Rust CI
+
+# Checks a Rust project on Windows.
+#
+# Caller:
+#   permissions:
+#     contents: read
+#     pull-requests: read
+#   jobs:
+#     ci:
+#       uses: ShowXD/dev-workflows/.github/workflows/rust-ci.yml@main
+#       secrets:
+#         SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
+
+on:
+  workflow_call:
+    secrets:
+      SEMGREP_APP_TOKEN:
+        required: true
+
+jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    timeout-minutes: 15
+
+    steps:
+      # Pinned to a commit SHA: a tag can be moved by its owner, a SHA cannot.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Setup Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+  security:
+    uses: ShowXD/dev-workflows/.github/workflows/security.yml@main
+    secrets:
+      SEMGREP_APP_TOKEN: ${{ secrets.SEMGREP_APP_TOKEN }}
