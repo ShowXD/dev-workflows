@@ -1,0 +1,11 @@
+version: 2
+updates:
+  # Covers the actions only. Dependabot does not read container images in workflows, so the
+  # Semgrep image in security.yml is updated by hand.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
