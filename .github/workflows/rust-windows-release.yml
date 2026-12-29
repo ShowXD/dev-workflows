@@ -1,0 +1,161 @@
+name: Rust Windows Release
+
+# Builds a Windows exe with Cargo and publishes it the same way as python-windows-release.yml:
+#   push to main   -> replaces the pre-release "main-build" (one rolling build, never piles up)
+#   push a v* tag  -> checks the tag against Cargo.toml, then creates the Release
+#   manual run     -> artifact only, for testing any branch
+# Every run also keeps the exe as an Actions artifact for 14 days.
+#
+# Release assets keep the exe's own name (e.g. app.exe), so
+# https://github.com/<owner>/<repo>/releases/latest/download/<exe-name> always works.
+#
+# Caller:
+#   on:
+#     push:
+#       branches: [main]
+#       tags: ['v*']
+#     workflow_dispatch:
+#   permissions:
+#     contents: write
+#   concurrency:
+#     group: release-${{ github.ref }}
+#     cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+#   jobs:
+#     release:
+#       uses: ShowXD/dev-workflows/.github/workflows/rust-windows-release.yml@main
+#       with:
+#         app-name: MyApp
+#         exe-name: myapp.exe
+
+on:
+  workflow_call:
+    inputs:
+      app-name:
+        description: Name used for the artifact and the release title
+        required: true
+        type: string
+
+      exe-name:
+        description: File name of the built exe under target/release/
+        required: true
+        type: string
+
+      verify:
+        description: PowerShell that checks the built exe, available as $env:ASSET
+        required: false
+        type: string
+        default: ""
+
+      release-notes:
+        description: Text above the generated notes of a tagged release
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build and publish
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      # Actions are pinned to commit SHAs: a tag can be moved by its owner, a SHA cannot.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Setup Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          exit $LASTEXITCODE
+
+      # Names and versions travel through env, never ${{ }} inside run: a tag may contain
+      # PowerShell syntax, and interpolating it would run it.
+      - name: Read version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ($env:REF_TYPE -eq 'tag' -and ($env:REF_NAME -replace '^v', '') -ne $version) {
+            Write-Error "tag $env:REF_NAME does not match Cargo.toml version $version. Update the version before tagging."
+            exit 1
+          }
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Build
+        run: |
+          cargo build --locked --release
+          exit $LASTEXITCODE
+
+      - name: Collect the exe
+        id: collect
+        env:
+          EXE_NAME: ${{ inputs.exe-name }}
+          APP_NAME: ${{ inputs.app-name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          $exe = Get-Item "target/release/$env:EXE_NAME"
+          New-Item -ItemType Directory -Force publish | Out-Null
+          Copy-Item $exe.FullName "publish/$env:EXE_NAME"
+          # Artifact names may not contain / and similar characters, which branch names can.
+          if ($env:REF_TYPE -eq 'tag') {
+            $label = "$env:APP_NAME-$env:REF_NAME"
+          } else {
+            $branch = $env:REF_NAME -replace '[^A-Za-z0-9._-]', '-'
+            $label = "$env:APP_NAME-$env:VERSION-$branch-$($env:SHA.Substring(0, 7))"
+          }
+          Write-Host ("{0}  {1} MiB" -f $label, [math]::Round($exe.Length / 1MB, 1))
+          "asset=publish/$env:EXE_NAME" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "label=$label" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Verify the exe
+        if: ${{ inputs.verify != '' }}
+        env:
+          ASSET: ${{ steps.collect.outputs.asset }}
+        run: ${{ inputs.verify }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.collect.outputs.label }}
+          path: ${{ steps.collect.outputs.asset }}
+          retention-days: 14
+
+      # One rolling pre-release: deleted and recreated at this commit, so its tag always points
+      # at the build it carries. A pre-release is never "latest", so releases/latest keeps
+      # pointing at the newest tagged release.
+      - name: Publish main build
+        if: ${{ github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.collect.outputs.asset }}
+          LABEL: ${{ steps.collect.outputs.label }}
+          SHA: ${{ github.sha }}
+        run: |
+          gh release view main-build *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release delete main-build --cleanup-tag --yes
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gh release create main-build "$env:ASSET" --target "$env:SHA" --prerelease --latest=false `
+            --title "Latest main build ($env:LABEL)" `
+            --notes "Built automatically from main at $env:SHA. Not a release: it is replaced by the next push to main."
+          exit $LASTEXITCODE
+
+      - name: Publish release
+        if: ${{ github.ref_type == 'tag' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.collect.outputs.asset }}
+          TAG: ${{ github.ref_name }}
+          NOTES: ${{ inputs.release-notes }}
+        run: |
+          gh release create "$env:TAG" "$env:ASSET" --title "$env:TAG" --notes "$env:NOTES" --generate-notes --latest
+          exit $LASTEXITCODE
